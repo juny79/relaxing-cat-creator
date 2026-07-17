@@ -1,4 +1,8 @@
 import os
+import PIL.Image
+if not hasattr(PIL.Image, 'ANTIALIAS'):
+    PIL.Image.ANTIALIAS = getattr(PIL.Image, 'Resampling', PIL.Image).LANCZOS
+
 from moviepy.editor import ImageClip, AudioFileClip, TextClip, CompositeVideoClip, CompositeAudioClip
 
 def create_shorts_video(image_path: str, audio_paths: list[str], scripts: list[str], output_path: str):

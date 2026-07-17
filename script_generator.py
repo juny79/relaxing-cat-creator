@@ -1,6 +1,9 @@
 import os
 import requests
 import json
+from dotenv import load_dotenv
+
+load_dotenv()
 
 def generate_meditation_script(api_key: str) -> list[str]:
     """

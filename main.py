@@ -1,7 +1,10 @@
 import os
+from dotenv import load_dotenv
 from script_generator import generate_meditation_script
 from asset_manager import prepare_assets
 from video_composer import create_shorts_video
+
+load_dotenv()
 
 def run_pipeline():
     print("=" * 50)
