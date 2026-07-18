@@ -1,88 +1,77 @@
 import os
 import requests
-from PIL import Image, ImageDraw, ImageFont
-from gtts import gTTS
+import time
 
-def ensure_dirs():
-    """자산 및 출력 디렉토리가 존재하는지 확인하고 생성합니다."""
-    # 프로젝트 기준 상대 경로
-    for directory in ['assets/images', 'assets/audio', 'outputs']:
-        os.makedirs(directory, exist_ok=True)
-
-def download_placeholder_image(output_path: str):
-    """
-    초기 테스트 비용 절감을 위해 무료 고양이 이미지 서비스(Cataas)를 활용하여 
-    귀여운 고양이 사진을 다운로드합니다.
-    (추후 이 부분을 Hugging Face 지브리 모델 API 등으로 교체 가능합니다.)
-    """
-    url = "https://cataas.com/cat/cute"
-    print("고양이 이미지를 무료 API에서 가져오는 중...")
+def download_file(url, output_path):
+    """지정된 URL에서 파일을 다운로드하여 output_path에 저장합니다."""
     try:
-        response = requests.get(url, timeout=15)
+        response = requests.get(url, timeout=10)
         response.raise_for_status()
         with open(output_path, 'wb') as f:
             f.write(response.content)
-        print(f"이미지 저장 완료: {output_path}")
         return True
     except Exception as e:
-        print(f"이미지 다운로드 실패, 대체(Placeholder) 이미지 생성 중... ({e})")
-        # 다운로드 실패 시 Pillow로 기본 플레이스홀더 이미지(1080x1920 세로형) 생성
-        img = Image.new('RGB', (1080, 1920), color=(40, 50, 60))
-        d = ImageDraw.Draw(img)
-        # 텍스트 렌더링을 위해 기본 폰트 사용 (한글 깨짐 방지는 나중에 폰트 파일로 해결)
-        try:
-            d.text((300, 960), "Relaxing Cat Placeholder", fill=(200, 200, 200))
-        except Exception:
-            pass
-        img.save(output_path)
+        print(f"다운로드 실패 ({url}): {e}")
         return False
 
-def generate_tts_audio(text: str, index: int) -> str:
+def prepare_assets(cat_count=50, nature_count=50):
     """
-    구글의 무료 Text-to-Speech(gTTS) 라이브러리를 사용하여 
-    입력된 텍스트를 한국어 음성 mp3 파일로 변환합니다.
+    고양이 사진과 자연 사진을 번갈아가며 다운로드하고, 배경 음악(BGM)을 준비합니다.
+    (TTS 기능은 롱폼 슬라이드쇼 개편에 따라 제거됨)
     """
-    output_path = f"assets/audio/voice_{index}.mp3"
-    print(f"자막 {index} TTS 변환 중: '{text}'")
-    try:
-        # 명상 느낌을 위해 약간 느린 속도를 적용할 수도 있으나 기본 속도로 진행
-        tts = gTTS(text=text, lang='ko', slow=False)
-        tts.save(output_path)
-        return output_path
-    except Exception as e:
-        print(f"TTS 생성 실패 (자막 {index}): {e}")
-        return ""
+    print(f"\n[2단계] 에셋 준비 시작: 고양이 사진 {cat_count}장, 자연 사진 {nature_count}장 다운로드...")
+    
+    # 디렉토리 준비
+    img_dir = "assets/images"
+    audio_dir = "assets/audio"
+    os.makedirs(img_dir, exist_ok=True)
+    os.makedirs(audio_dir, exist_ok=True)
+    
+    # 이전 파일들 정리 (선택사항이나 용량 관리를 위해 삭제)
+    for f in os.listdir(img_dir):
+        if f.startswith("cat_") or f.startswith("nature_"):
+            os.remove(os.path.join(img_dir, f))
+            
+    images = []
+    
+    # 1. 고양이 이미지 다운로드 (가로형 1920x1080 비율 지향)
+    print("고양이 이미지 다운로드 중...")
+    for i in range(cat_count):
+        cat_url = f"https://cataas.com/cat?type=sq&width=1920&height=1080&t={time.time()}"
+        file_path = os.path.join(img_dir, f"cat_{i:03d}.jpg")
+        if download_file(cat_url, file_path):
+            images.append({'type': 'cat', 'path': file_path})
+            
+    # 2. 자연 풍경 이미지 다운로드 (가로형 1920x1080 비율)
+    print("자연 풍경 이미지 다운로드 중...")
+    for i in range(nature_count):
+        nature_url = f"https://picsum.photos/1920/1080?nature&random={i}"
+        file_path = os.path.join(img_dir, f"nature_{i:03d}.jpg")
+        if download_file(nature_url, file_path):
+            images.append({'type': 'nature', 'path': file_path})
+            
+    print(f"이미지 확보 완료: 총 {len(images)}장")
 
-def prepare_assets(script_lines: list[str]) -> dict:
-    """전체 스크립트를 받아 필요한 이미지와 오디오 자산을 일괄 준비합니다."""
-    ensure_dirs()
+    # 3. 명상용 BGM 다운로드
+    print("백그라운드 음악(BGM) 확보 중...")
+    bgm_path = os.path.join(audio_dir, "healing_bgm.mp3")
+    bgm_url = "https://freepd.com/music/Relaxing.mp3" # Public Domain 무료 라이선스 음악
     
-    # 1. 시각 자산(이미지) 확보
-    image_path = "assets/images/background.jpg"
-    download_placeholder_image(image_path)
+    if not download_file(bgm_url, bgm_path):
+        print("BGM 원격 다운로드 실패. 자체 무음 더미 오디오 파일을 임시로 생성합니다.")
+        # 만약 원격 URL이 막혔다면 임시 파일로 폴백
+        with open(bgm_path, "wb") as f:
+            f.write(b"") # ffmpeg에서 인식이 안될 수 있으므로 주의 (이후 video_composer에서 보완)
+            
+    print(f"BGM 저장 완료: {bgm_path}")
     
-    # 2. 청각 자산(음성) 확보
-    audio_paths = []
-    for i, line in enumerate(script_lines):
-        path = generate_tts_audio(line, i)
-        if path:
-            audio_paths.append(path)
-            
-    # TODO: 힐링 배경음악(BGM) 및 자연 소리는 초기 테스트에서 저작권 문제와 비용을 
-    # 피하기 위해 로컬의 아주 짧은 무음/테스트 오디오를 쓰거나 생략할 수 있습니다.
-            
     return {
-        "image": image_path,
-        "voices": audio_paths
+        'images': images,
+        'bgm': bgm_path
     }
 
 if __name__ == "__main__":
-    # 단독 테스트 실행
-    sample_scripts = [
-        "오늘 하루도 정말 고생 많으셨어요.",
-        "따뜻한 고양이 곁에서 잠시 쉬어가는 건 어떨까요?",
-        "비우는 만큼 새로운 평온이 찾아올 거예요."
-    ]
-    assets = prepare_assets(sample_scripts)
-    print("\n자산 준비 결과:")
-    print(assets)
+    print("--- 에셋 매니저 단독 테스트 ---")
+    # 테스트를 위해 5장씩만 다운로드
+    result = prepare_assets(5, 5)
+    print("준비된 이미지 갯수:", len(result['images']))

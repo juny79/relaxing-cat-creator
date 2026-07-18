@@ -1,91 +1,129 @@
 import os
-import PIL.Image
-if not hasattr(PIL.Image, 'ANTIALIAS'):
-    PIL.Image.ANTIALIAS = getattr(PIL.Image, 'Resampling', PIL.Image).LANCZOS
+import subprocess
+from PIL import Image
+import imageio_ffmpeg
 
-from moviepy.editor import ImageClip, AudioFileClip, TextClip, CompositeVideoClip, CompositeAudioClip
-
-def create_shorts_video(image_path: str, audio_paths: list[str], scripts: list[str], output_path: str):
-    """
-    준비된 배경 이미지, 생성된 음성, 자막 텍스트를 조합하여 
-    최대 60초 분량의 유튜브 쇼츠(Shorts, 1080x1920) 영상을 합성합니다.
-    """
-    print("영상 합성을 위한 클립 로딩 중...")
-    
-    # 1. 배경 이미지 클립 (기본 60초 분량 설정)
-    # 이미지 사이즈를 세로형(1080x1920)에 맞게 꽉 채우기 위해 조정합니다.
+def resize_and_crop(image_path, target_width=1920, target_height=1080):
+    """이미지를 1920x1080(16:9 가로형) 규격으로 크롭하고 덮어씁니다."""
     try:
-        bg_clip = ImageClip(image_path).set_duration(60)
-        # 원본 비율을 유지하면서 높이를 1920으로 맞춘 뒤, 가로 가운데 1080만큼 자름
-        bg_clip = bg_clip.resize(height=1920).crop(x_center=bg_clip.w/2, width=1080)
+        with Image.open(image_path) as img:
+            # 이미 1920x1080이면 패스
+            if img.width == target_width and img.height == target_height:
+                return
+            
+            # 리사이즈 및 크롭 로직 (비율 유지하면서 꽉 채우기)
+            img_ratio = img.width / img.height
+            target_ratio = target_width / target_height
+            
+            if img_ratio > target_ratio:
+                # 이미지가 가로로 더 김 -> 높이를 맞추고 가로를 자름
+                new_h = target_height
+                new_w = int(new_h * img_ratio)
+                img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                left = (new_w - target_width) / 2
+                img = img.crop((left, 0, left + target_width, target_height))
+            else:
+                # 이미지가 세로로 더 김 -> 가로를 맞추고 세로를 자름
+                new_w = target_width
+                new_h = int(new_w / img_ratio)
+                img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                top = (new_h - target_height) / 2
+                img = img.crop((0, top, target_width, top + target_height))
+                
+            img = img.convert('RGB')
+            img.save(image_path, "JPEG", quality=90)
     except Exception as e:
-        print(f"이미지 클립 생성 중 오류 발생: {e}")
+        print(f"이미지 리사이즈 실패 ({image_path}): {e}")
+
+def create_long_video(assets_data: dict, output_path: str):
+    """
+    고양이와 자연 사진을 교차 배치하여 FFmpeg로 1시간 길이의 영상을 렌더링합니다.
+    """
+    print("\n[3단계] FFmpeg 기반 장편(1시간) 렌더링 준비 중...")
+    
+    images = assets_data.get('images', [])
+    bgm_path = assets_data.get('bgm', '')
+    
+    if not images:
+        print("에러: 확보된 이미지 에셋이 없습니다.")
+        return
+        
+    # 고양이와 자연 리스트 분리
+    cats = sorted([img['path'] for img in images if img['type'] == 'cat'])
+    natures = sorted([img['path'] for img in images if img['type'] == 'nature'])
+    
+    # 교차 결합 (고양이 1장 -> 자연 1장 -> 고양이 1장 ...)
+    mixed_list = []
+    max_len = max(len(cats), len(natures))
+    for i in range(max_len):
+        if i < len(cats):
+            mixed_list.append(cats[i])
+        if i < len(natures):
+            mixed_list.append(natures[i])
+            
+    # FFmpeg 안전 구동을 위해 모든 이미지를 1920x1080 규격으로 리사이즈/크롭
+    print(f"총 {len(mixed_list)}장의 이미지를 규격화(1920x1080) 중입니다...")
+    for path in mixed_list:
+        resize_and_crop(path)
+        
+    # FFmpeg concat 데먹서용 slides.txt 작성
+    slides_file = "assets/slides.txt"
+    try:
+        with open(slides_file, 'w', encoding='utf-8') as f:
+            for path in mixed_list:
+                # 윈도우 경로 백슬래시를 슬래시로 변경해야 ffmpeg가 안전하게 인식
+                safe_path = os.path.abspath(path).replace('\\', '/')
+                f.write(f"file '{safe_path}'\n")
+                f.write("duration 5\n")
+            
+            # 마지막 프레임의 버그 방지를 위해 마지막 파일 한번 더 명시
+            if mixed_list:
+                last_safe = os.path.abspath(mixed_list[-1]).replace('\\', '/')
+                f.write(f"file '{last_safe}'\n")
+    except Exception as e:
+        print(f"slides.txt 작성 실패: {e}")
         return
 
-    # 2. 오디오 트랙 및 텍스트 자막 클립 생성
-    # 문장 3개가 60초 안에 고르게 퍼지도록 시작 시간(초)을 수동 지정합니다.
-    # 초기 테스트용으로 10초, 30초, 45초 지점에 음성과 자막이 나오도록 합니다.
-    start_times = [5, 25, 45] 
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     
-    text_clips = []
-    audio_clips = []
+    # FFmpeg 명령어 구성 (1시간: 3600초)
+    print("FFmpeg 렌더링 프로세스를 시작합니다 (목표: 1시간 재생)...")
+    ffmpeg_cmd = [
+        ffmpeg_exe, "-y",
+        "-stream_loop", "-1",           # 이미지 슬라이드쇼 시퀀스 무한 반복
+        "-f", "concat",
+        "-safe", "0",
+        "-i", slides_file,
+        "-stream_loop", "-1",           # BGM 오디오 무한 반복
+        "-i", bgm_path,
+        "-c:v", "libx264",
+        "-preset", "ultrafast",         # 빠른 인코딩을 위해 (필요시 medium 등 조절 가능)
+        "-t", "3600",                   # 3600초 (1시간)
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-shortest",
+        output_path
+    ]
     
-    for i, (audio_path, text) in enumerate(zip(audio_paths, scripts)):
-        start_time = start_times[i] if i < len(start_times) else 10 * i
-        
-        # 오디오 클립 로드
-        if os.path.exists(audio_path):
-            audio = AudioFileClip(audio_path).set_start(start_time)
-            audio_clips.append(audio)
-            text_duration = audio.duration + 2  # 자막이 음성보다 약간 더 오래 머물게 함
-        else:
-            print(f"경고: 오디오 파일 누락 - {audio_path}")
-            text_duration = 5
-            
-        # 텍스트(자막) 클립 로드
-        # Windows 환경 한글 깨짐 방지를 위해 시스템 기본 맑은 고딕(Malgun-Gothic) 폰트 지정
-        try:
-            txt_clip = TextClip(
-                text, 
-                font='Malgun-Gothic', 
-                fontsize=45, 
-                color='white', 
-                bg_color='rgba(0,0,0,0.5)', # 반투명 검은색 배경으로 가독성 확보
-                method='caption', 
-                size=(900, None) # 가로 900px을 넘으면 자동 줄바꿈
-            )
-            # 화면 세로 하단(0.7 지점)에 배치, 페이드 인/아웃 효과
-            txt_clip = txt_clip.set_position(('center', 0.7), relative=True) \
-                               .set_start(start_time) \
-                               .set_duration(text_duration) \
-                               .crossfadein(1.0).crossfadeout(1.0)
-            text_clips.append(txt_clip)
-        except Exception as e:
-            print(f"텍스트 클립 생성 오류: {e}")
+    # BGM 파일이 없거나 깨진 더미 파일일 경우 오디오 입력 제거 방어 코드
+    if not os.path.exists(bgm_path) or os.path.getsize(bgm_path) < 100:
+        print("경고: 유효한 BGM 파일이 없습니다. 비디오 스트림만 렌더링합니다.")
+        # -stream_loop -1 -i bgm, -c:a aac -b:a 128k 제거
+        ffmpeg_cmd = [
+            ffmpeg_exe, "-y",
+            "-stream_loop", "-1", "-f", "concat", "-safe", "0", "-i", slides_file,
+            "-c:v", "libx264", "-preset", "ultrafast", "-t", "3600", "-pix_fmt", "yuv420p", output_path
+        ]
 
-    # 3. 비디오와 오디오 병합
-    final_audio = CompositeAudioClip(audio_clips) if audio_clips else None
-    final_video = CompositeVideoClip([bg_clip] + text_clips)
-    
-    if final_audio:
-        final_video = final_video.set_audio(final_audio)
-
-    # 4. 파일 렌더링
-    print(f"\n최종 영상 렌더링을 시작합니다: {output_path}")
-    print("초기 테스트 버전 렌더링이므로 다소 시간이 걸릴 수 있습니다.")
     try:
-        final_video.write_videofile(
-            output_path, 
-            fps=24, 
-            codec="libx264", 
-            audio_codec="aac",
-            preset="ultrafast", # 테스트 버전이므로 렌더링 속도 우선
-            logger=None # 터미널 로그 최소화
-        )
-        print("🚀 영상 렌더링이 완료되었습니다!")
-    except Exception as e:
-        print(f"렌더링 중 오류 발생: {e}")
+        # Popen을 쓰지 않고 run을 써서 결과가 끝날 때까지 대기
+        subprocess.run(ffmpeg_cmd, check=True)
+        print(f"🚀 장편 영상 렌더링이 완료되었습니다! 파일 위치: {output_path}")
+    except subprocess.CalledProcessError as e:
+        print(f"\n[오류] FFmpeg 실행 중 에러 발생: {e}")
+        print("현재 PC 환경에 'FFmpeg'가 시스템 환경 변수(PATH)에 등록되어 있는지 확인해주세요!")
 
 if __name__ == "__main__":
-    # 테스트 실행 구문
-    print("이 스크립트는 main.py 등에서 임포트하여 사용합니다.")
+    # 단독 테스트 로직
+    pass
